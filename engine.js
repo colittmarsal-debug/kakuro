@@ -77,7 +77,7 @@
   // ---------- solver ----------
   // Counts solutions up to `limit`. Returns {count, solution, nodes, aborted}.
   function solve(model, opts) {
-    const limit = (opts && opts.limit) || 2, maxNodes = (opts && opts.maxNodes) || 2e6;
+    const limit = (opts && opts.limit) || 2, maxNodes = (opts && opts.maxNodes) || 2e6, prefer = opts && opts.prefer;
     const { runs, cellRuns, whites, n } = model;
     const val = new Int8Array(n * n);
     const used = new Int32Array(runs.length), fsum = new Int32Array(runs.length), fcnt = new Int32Array(runs.length);
@@ -91,18 +91,55 @@
       for (const rid of cellRuns[i]) { used[rid] ^= (1 << d); fsum[rid] += sign * d; fcnt[rid] += sign; }
       val[i] = sign > 0 ? d : 0;
     }
+    function undo(trail) { for (let k = trail.length - 1; k >= 0; k--) place(trail[k], val[trail[k]], -1); }
+    // place forced digits (single candidates, and digits with only one home in a run); false on contradiction
+    function propagate(trail) {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const i of whites) {
+          if (val[i]) continue;
+          const m = cand(i);
+          if (m === 0) return false;
+          if (POP[m] === 1) { place(i, 31 - Math.clz32(m), 1); trail.push(i); changed = true; }
+        }
+        if (changed) continue;
+        for (const run of runs) {
+          const remLen = run.cells.length - fcnt[run.id];
+          if (remLen === 0) { if (fsum[run.id] !== run.sum) return false; continue; }
+          const req = required(remLen, run.sum - fsum[run.id], used[run.id]);
+          if (!req) continue;
+          for (let d = 1; d <= 9; d++) {
+            if (!(req & (1 << d))) continue;
+            let home = -1, homes = 0;
+            for (const i of run.cells) if (!val[i] && (cand(i) & (1 << d))) { homes++; home = i; if (homes > 1) break; }
+            if (homes === 0) return false;
+            if (homes === 1) { place(home, d, 1); trail.push(home); changed = true; break; }
+          }
+          if (changed) break;
+        }
+      }
+      return true;
+    }
     function rec() {
       if (count >= limit || aborted) return;
       if (++nodes > maxNodes) { aborted = true; return; }
+      const trail = [];
+      if (!propagate(trail)) { undo(trail); return; }
       let best = -1, bestMask = 0, bestPop = 10;
       for (const i of whites) {
         if (val[i]) continue;
         const m = cand(i), p = POP[m];
-        if (p === 0) return;
-        if (p < bestPop) { best = i; bestMask = m; bestPop = p; if (p === 1) break; }
+        if (p === 0) { undo(trail); return; }
+        if (p < bestPop) { best = i; bestMask = m; bestPop = p; if (p === 2) break; }
       }
-      if (best < 0) { count++; const cp = Int8Array.from(val); solutions.push(cp); if (!solution) solution = cp; return; }
-      for (let d = 1; d <= 9; d++) if (bestMask & (1 << d)) { place(best, d, 1); rec(); place(best, d, -1); if (count >= limit || aborted) return; }
+      if (best < 0) { count++; const cp = Int8Array.from(val); solutions.push(cp); if (!solution) solution = cp; undo(trail); return; }
+      // try the preferred digit first (the known solution): the search then finds it at once and
+      // explores the nearest alternatives next, which is where a second solution usually hides
+      const pd = prefer ? prefer[best] : 0;
+      if (pd && (bestMask & (1 << pd))) { place(best, pd, 1); rec(); place(best, pd, -1); }
+      for (let d = 1; d <= 9 && count < limit && !aborted; d++) if (d !== pd && (bestMask & (1 << d))) { place(best, d, 1); rec(); place(best, d, -1); }
+      undo(trail);
     }
     rec();
     return { count, solution, solutions, nodes, aborted };
@@ -266,23 +303,37 @@
   }
   // Make a non-unique puzzle unique by turning cells where two solutions differ into blocks.
   function repair(n, blocks, sol, rng, minWhite) {
-    for (let iter = 0; iter < 40; iter++) {
+    for (let iter = 0; iter < 3000; iter++) {
       const model = buildModel(n, blocks);
       for (const run of model.runs) run.sum = run.cells.reduce((s, i) => s + sol[i], 0);
-      const res = solve(model, { limit: 2, maxNodes: 1000000 });
+      const res = solve(model, { limit: 2, maxNodes: 1000000, prefer: sol });
       if (res.aborted) return null;
       if (res.count === 1) return { model, blocks };
       const [A, B] = res.solutions;
       const diff = model.whites.filter(i => A[i] !== B[i]);
       for (let k = diff.length - 1; k > 0; k--) { const j = Math.floor(rng() * (k + 1)); [diff[k], diff[j]] = [diff[j], diff[k]]; }
       let fixed = false;
-      for (const i of diff) {
-        const r = Math.floor(i / n), c = i % n;
-        const nb = blocks.map(row => row.slice());
-        nb[r][c] = true;
-        cleanup(nb, n);
-        if (validLayout(nb, n)) { blocks = nb; fixed = true; break; }
-      }
+      const tryDigit = () => {
+        // change one differing digit: the clues change and the ambiguity usually goes away
+        for (const i of diff) {
+          let usedMask = 0;
+          for (const rid of model.cellRuns[i]) for (const j of model.runs[rid].cells) if (j !== i) usedMask |= 1 << sol[j];
+          const opts = digitsOf(~usedMask & 1022 & ~(1 << sol[i]) & ~(1 << B[i]));
+          if (opts.length) { sol[i] = opts[Math.floor(rng() * opts.length)]; return true; }
+        }
+        return false;
+      };
+      const tryBlock = () => {
+        // turn a differing square into a block (plus any square left in a run of one)
+        for (const i of diff) {
+          const nb = blocks.map(row => row.slice());
+          nb[Math.floor(i / n)][i % n] = true;
+          cleanup(nb, n);
+          if (validLayout(nb, n)) { blocks = nb; return true; }
+        }
+        return false;
+      };
+      fixed = rng() < 0.03 ? (tryBlock() || tryDigit()) : (tryDigit() || tryBlock());
       if (!fixed) return null;
       let whites = 0; for (let r = 1; r < n; r++) for (let c = 1; c < n; c++) if (!blocks[r][c]) whites++;
       if (whites < minWhite) return null;
@@ -326,11 +377,18 @@
     Hard:   { density: 0.18, maxRun: 6, maxLevel: 3 },
     Expert: { density: 0.16, maxRun: 7, maxLevel: 4 }
   };
+  // big grids use fewer random blocks: splitting long runs already adds blocks
+  function specFor(n, difficulty) {
+    const base = LEVELS[difficulty] || LEVELS.Medium;
+    if (n <= 9) return base;
+    const k = n >= 16 ? 0.4 : 0.6;
+    return Object.assign({}, base, { density: base.density * k, maxRun: Math.min(9, base.maxRun + 2) });
+  }
 
   // Generate a puzzle with a unique solution. n includes the clue row/column.
   // difficulty: 'Easy'|'Medium'|'Hard'|'Expert'. Returns {n, rows, difficulty, level, seed} or null.
   function generate(n, difficulty, seed, timeBudgetMs, minWhiteFrac) {
-    const spec = LEVELS[difficulty] || LEVELS.Medium;
+    const spec = specFor(n, difficulty);
     seed = seed || (Math.floor(Math.random() * 2 ** 31) + 1);
     const rng = makeRng(seed);
     const t0 = Date.now(), budget = timeBudgetMs || 4000;

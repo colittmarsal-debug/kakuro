@@ -1,51 +1,75 @@
-/* Kakuro app: screens, game play, settings, statistics and progress sharing. */
+/* Kakuro app: screens, game play, saved games, history, settings, statistics, sync and backup. */
 (function () {
   'use strict';
   const E = window.KakuroEngine;
-  const VERSION = '0.1.0';
+  const H = window.KakuroHistory;
+  const VERSION = '0.2.0';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
 
   // ---------------- storage ----------------
-  const KEY = { settings: 'kakuro.settings', game: 'kakuro.game', stats: 'kakuro.stats', last: 'kakuro.lastChoice' };
+  const KEY = { settings: 'kakuro.settings', games: 'kakuro.games', current: 'kakuro.current', oldGame: 'kakuro.game',
+    stats: 'kakuro.stats', last: 'kakuro.lastChoice', sync: 'kakuro.sync' };
   function load(k, fallback) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? fallback : v; } catch (e) { return fallback; } }
-  function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage full or blocked */ } }
+  function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { toast('Could not save: storage is full'); } }
 
   const DEFAULT_SETTINGS = { theme: 'system', accent: '#1D4ED8', largeNumbers: false, mistakes: 'check', showTimer: true, helper: true,
     highlightRuns: true, showRemaining: true, autoClearNotes: true, vibration: true, leftHanded: false };
   let settings = Object.assign({}, DEFAULT_SETTINGS, load(KEY.settings, {}));
-  // stats.records: { [puzzleId]: {d: difficulty, n: size, t: seconds, at: ISO date, daily: 'YYYY-MM-DD'|undefined, h: hints} }
+  // stats.records: { [puzzleId]: {d, n, t (seconds), at (ISO), daily?, h} } = best result per puzzle
   let stats = Object.assign({ records: {}, started: 0 }, load(KEY.stats, {}));
+  let syncMeta = Object.assign({ lastShareAt: 0 }, load(KEY.sync, {}));
+  const MAX_SAVED = 5;
+
+  // unfinished games (up to 5); migrate the single saved game of v0.1
+  let games = load(KEY.games, null);
+  if (!games) {
+    games = [];
+    const old = load(KEY.oldGame, null);
+    if (old && old.rows && !old.solved) games.push(Object.assign({ uid: uid(), startedAt: old.updatedAt || Date.now(), name: '', desc: '' }, old));
+    save(KEY.games, games);
+    try { localStorage.removeItem(KEY.oldGame); } catch (e) { }
+  }
 
   const ACCENTS = [['Blue', '#1D4ED8'], ['Amber', '#B45309'], ['Indigo', '#5145CD'], ['Teal', '#0F766E'], ['Rose', '#BE123C']];
   const DIFFS = [['Easy', 'Short sums, few options'], ['Medium', 'Some pair logic'], ['Hard', 'Longer runs'], ['Expert', 'May need trial']];
-  const SIZES = [6, 7, 8, 9, 10, 12];
+  const SIZES = [6, 7, 8, 9, 10, 12, 20];
   const LIVE_MAX = 8; // sizes up to this are generated on the device; larger ones come from the bundled packs
 
   // ---------------- helpers ----------------
+  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
   function fmtTime(s) { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : String(m).padStart(2, '0')) + ':' + String(x).padStart(2, '0'); }
-  function today() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function dayKey(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function today() { return dayKey(new Date()); }
+  function fmtDate(ms) { return ms ? new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''; }
   function hashRows(rows) { let h = 2166136261; const s = rows.join('|'); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
   function sizeLabel(n) { return n + '×' + n; }
+  function plural(k, one, many) { return k + ' ' + (k === 1 ? one : (many || one + 's')); }
   function vibrate(ms) { if (settings.vibration && navigator.vibrate) try { navigator.vibrate(ms); } catch (e) { } }
+  function gameTitle(g) { return g.name || ((g.daily ? 'Daily ' + g.daily : g.difficulty) + ' · ' + sizeLabel(g.n)); }
   let toastTimer = 0;
-  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 2600); }
+  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 2800); }
 
+  function el(tag, props, kids) {
+    const e = document.createElement(tag);
+    if (props) for (const [k, v] of Object.entries(props)) { if (k === 'text') e.textContent = v; else if (k === 'cls') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v); }
+    if (kids) for (const k of kids) if (k) e.append(k);
+    return e;
+  }
+  function p(text) { return el('p', { text }); }
   function dialog(title, bodyNodes, actions) {
-    const ov = $('#overlay');
     $('#dlg-title').textContent = title;
-    const body = $('#dlg-body'); body.replaceChildren(...bodyNodes);
+    $('#dlg-body').replaceChildren(...bodyNodes);
     const act = $('#dlg-actions'); act.replaceChildren();
     for (const a of actions) {
-      const b = document.createElement('button'); b.textContent = a.label; if (a.cls) b.className = a.cls;
+      const b = el('button', { text: a.label }); if (a.cls) b.className = a.cls;
       b.addEventListener('click', () => { if (a.keepOpen !== true) closeDialog(); if (a.run) a.run(); });
       act.appendChild(b);
     }
-    ov.hidden = false;
-    const first = act.querySelector('button'); if (first) first.focus();
+    $('#overlay').hidden = false;
+    const focus = $('#dlg-body input, #dlg-body textarea') || act.querySelector('button'); if (focus) focus.focus();
   }
   function closeDialog() { $('#overlay').hidden = true; }
-  function p(text) { const el = document.createElement('p'); el.textContent = text; return el; }
 
   // ---------------- theme ----------------
   const mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
@@ -61,13 +85,16 @@
   if (mq && mq.addEventListener) mq.addEventListener('change', applySettings);
 
   // ---------------- navigation ----------------
-  const SCREENS = ['menu', 'new', 'game', 'settings', 'stats', 'help'];
+  const SCREENS = ['menu', 'new', 'game', 'saved', 'history', 'settings', 'stats', 'help'];
   function show(name, push) {
     if (!SCREENS.includes(name)) name = 'menu';
+    if (name === 'game' && !game) name = 'menu';
     for (const s of SCREENS) $('#screen-' + s).hidden = s !== name;
-    if (name !== 'game') pauseClock(); else resumeClockIfPlaying();
+    if (name !== 'game') pauseClock(); else { resumeClockIfPlaying(); layoutBoard(); }
     if (name === 'menu') renderMenu();
     if (name === 'new') renderNew();
+    if (name === 'saved') renderSaved();
+    if (name === 'history') renderHistory(true);
     if (name === 'settings') renderSettings();
     if (name === 'stats') renderStats();
     if (name === 'help') renderHelp();
@@ -81,31 +108,45 @@
   });
 
   // ---------------- game state ----------------
-  let game = null;   // {id, rows, n, difficulty, daily, vals[], notes[], hints, elapsed, updatedAt, solved, wrong[]}
-  let model = null;  // engine model built from rows
+  let game = null;   // the open unfinished game (one of `games`)
+  let model = null;  // engine model built from game.rows
   let sel = -1, notesMode = false, undoStack = [], redoStack = [];
   let clockStart = 0, clockTimer = 0, paused = false;
 
+  function saveGames() { save(KEY.games, games); }
+  function persist() { if (game && !game.solved) { game.updatedAt = Date.now(); saveGames(); save(KEY.current, game.uid); } }
   function newGameFromPuzzle(puz, difficulty, daily) {
+    if (games.length >= MAX_SAVED) { tooManyGames(() => newGameFromPuzzle(puz, difficulty, daily)); return; }
     const n = puz.rows.length;
-    game = { id: hashRows(puz.rows), rows: puz.rows, n, difficulty, daily: daily || null,
-      vals: new Array(n * n).fill(0), notes: new Array(n * n).fill(0), hints: 0, elapsed: 0, solved: false,
-      updatedAt: Date.now(), hinted: [] };
+    game = { uid: uid(), id: hashRows(puz.rows), rows: puz.rows, n, difficulty, daily: daily || null, name: '', desc: '',
+      vals: new Array(n * n).fill(0), notes: new Array(n * n).fill(0), hints: 0, hinted: [], elapsed: 0,
+      startedAt: Date.now(), updatedAt: Date.now() };
+    games.unshift(game);
     stats.started = (stats.started || 0) + 1; save(KEY.stats, stats);
-    startGame();
+    openGame(game, true);
   }
-  function startGame() {
-    model = E.fromSolution(game.rows);
+  function tooManyGames(then) {
+    dialog('5 unfinished games', [p('You can keep up to 5 unfinished games. Delete one to start a new puzzle, or finish one first.')], [
+      { label: 'Delete the oldest and continue', cls: 'danger', run: () => { const oldest = games.slice().sort((a, b) => a.updatedAt - b.updatedAt)[0]; games = games.filter(g => g !== oldest); saveGames(); then(); } },
+      { label: 'Open saved games', run: () => show('saved') },
+      { label: 'Cancel' }]);
+  }
+  function openGame(g, fresh) {
+    pauseClock();
+    game = g; model = E.fromSolution(game.rows);
     sel = model.whites.find(i => !game.vals[i]); if (sel === undefined) sel = model.whites[0];
-    notesMode = false; undoStack = []; redoStack = []; paused = false;
-    game.wrong = [];
+    notesMode = false; undoStack = []; redoStack = []; paused = false; game.wrong = [];
     buildBoard($('#board'), model, true);
-    $('#puzzle-name').textContent = (game.daily ? 'Daily · ' : game.difficulty + ' · ') + sizeLabel(game.n);
-    renderGame();
-    persist();
+    zoom = autoZoom();
+    renderTitle(); persist();
     show('game');
+    renderGame(); scrollToSel();
+    if (fresh && game.n > LIVE_MAX) toast('Pinch or use + and − to zoom');
   }
-  function persist() { if (game) { game.updatedAt = Date.now(); save(KEY.game, game); } }
+  function renderTitle() {
+    $('#puzzle-name').textContent = (game.daily ? 'Daily · ' : game.difficulty + ' · ') + sizeLabel(game.n);
+    $('#game-label').textContent = game.name || '';
+  }
 
   // clock
   function elapsedNow() { return game ? game.elapsed + (clockStart ? (Date.now() - clockStart) / 1000 : 0) : 0; }
@@ -117,9 +158,9 @@
   window.addEventListener('pagehide', pauseClock);
 
   // ---------------- board rendering ----------------
-  function buildBoard(el, m, interactive) {
-    el.style.setProperty('--n', m.n);
-    el.replaceChildren();
+  function buildBoard(boardEl, m, interactive) {
+    boardEl.style.setProperty('--n', m.n);
+    boardEl.replaceChildren();
     const frag = document.createDocumentFragment();
     const across = {}, down = {};
     for (const run of m.runs) (run.dir ? down : across)[run.head] = run;
@@ -132,8 +173,8 @@
         if (a || d) {
           cell.className = 'cell clue';
           const label = [];
-          if (a) { const s = document.createElement('span'); s.className = 'across'; s.textContent = a.sum; cell.appendChild(s); label.push('across ' + a.sum); }
-          if (d) { const s = document.createElement('span'); s.className = 'down'; s.textContent = d.sum; cell.appendChild(s); label.push('down ' + d.sum); }
+          if (a) { cell.appendChild(el('span', { cls: 'across', text: a.sum })); label.push('across ' + a.sum); }
+          if (d) { cell.appendChild(el('span', { cls: 'down', text: d.sum })); label.push('down ' + d.sum); }
           cell.setAttribute('aria-label', 'Clue ' + label.join(', '));
         } else cell.className = 'cell block';
       } else {
@@ -141,15 +182,16 @@
         cell.className = 'cell white';
         cell.dataset.i = i;
         if (interactive) { cell.type = 'button'; cell.tabIndex = -1; }
-        const v = document.createElement('span'); v.className = 'val'; cell.appendChild(v);
-        const nt = document.createElement('span'); nt.className = 'notes';
+        cell.appendChild(el('span', { cls: 'val' }));
+        const nt = el('span', { cls: 'notes' });
         for (let d = 1; d <= 9; d++) nt.appendChild(document.createElement('span'));
         cell.appendChild(nt);
       }
       frag.appendChild(cell);
     }
-    el.appendChild(frag);
+    boardEl.appendChild(frag);
   }
+  function fillBoard(boardEl, m, vals) { for (const i of m.whites) boardEl.children[i].children[0].textContent = vals[i] || ''; }
 
   function runOf(i, dir) { return model.runs[model.cellRuns[i][dir]]; }
   function renderGame() {
@@ -167,26 +209,24 @@
     }
     const hinted = new Set(game.hinted || []);
     for (const i of model.whites) {
-      const el = cells[i];
+      const c = cells[i];
       const v = game.vals[i];
-      el.children[0].textContent = v ? v : '';
+      c.children[0].textContent = v ? v : '';
       const nm = v ? 0 : game.notes[i];
-      const spans = el.children[1].children;
+      const spans = c.children[1].children;
       for (let d = 1; d <= 9; d++) spans[d - 1].textContent = nm & (1 << d) ? d : '';
-      el.classList.toggle('selected', i === sel);
-      el.classList.toggle('in-run', selRuns.has(i));
-      el.classList.toggle('dup', dup.has(i));
-      el.classList.toggle('wrong', wrong.has(i));
-      el.classList.toggle('hinted', hinted.has(i));
-      const r = Math.floor(i / model.n), c = i % model.n;
-      el.setAttribute('aria-label', 'Row ' + r + ' column ' + c + (v ? ', ' + v : ', empty'));
+      c.classList.toggle('selected', i === sel);
+      c.classList.toggle('in-run', selRuns.has(i));
+      c.classList.toggle('dup', dup.has(i));
+      c.classList.toggle('wrong', wrong.has(i));
+      c.classList.toggle('hinted', hinted.has(i));
+      c.setAttribute('aria-label', 'Row ' + Math.floor(i / model.n) + ' column ' + (i % model.n) + (v ? ', ' + v : ', empty'));
     }
-    // dim clues whose run is complete and correct-looking (sum reached, no duplicates)
     for (const run of model.runs) {
       const head = cells[run.head]; const span = head.querySelector(run.dir ? '.down' : '.across');
       let s = 0, full = true; for (const i of run.cells) { if (!game.vals[i]) full = false; s += game.vals[i]; }
-      const done = full && s === run.sum && !run.cells.some(i => dup.has(i));
-      span.classList.toggle('done', done); head.classList.toggle('done', head.querySelector('.done') !== null);
+      span.classList.toggle('done', full && s === run.sum && !run.cells.some(i => dup.has(i)));
+      head.classList.toggle('done', head.querySelector('.done') !== null);
     }
     board.classList.toggle('solved', !!game.solved);
     board.classList.toggle('paused', paused);
@@ -207,31 +247,87 @@
     h.replaceChildren();
     for (const dir of [0, 1]) {
       const run = runOf(sel, dir);
-      let used = 0, s = 0, placed = [];
+      let used = 0, s = 0; const placed = [];
       for (const i of run.cells) if (game.vals[i] && i !== sel) { used |= 1 << game.vals[i]; s += game.vals[i]; placed.push(game.vals[i]); }
       const emptyCount = run.cells.filter(i => !game.vals[i] || i === sel).length;
       const left = run.sum - s;
       const combos = E.combosFor(emptyCount, left, used);
-      const line = document.createElement('div');
-      const b = document.createElement('b');
-      b.textContent = (dir ? 'Down ' : 'Across ') + run.sum + ' in ' + run.cells.length + (placed.length ? ' · ' + placed.sort((a, c) => a - c).join(', ') + ' placed' : '');
-      line.appendChild(b);
-      const t = document.createElement('div');
+      const line = el('div');
+      line.appendChild(el('b', { text: (dir ? 'Down ' : 'Across ') + run.sum + ' in ' + run.cells.length + (placed.length ? ' · ' + placed.sort((a, c) => a - c).join(', ') + ' placed' : '') }));
       let txt;
       if (!combos.length) txt = placed.length ? 'No combination fits — check this run' : 'No combination fits';
       else {
         const shown = combos.slice(0, 6).map(c => c.join('+')).join(', ') + (combos.length > 6 ? ' … (' + combos.length + ' sets)' : '');
-        txt = settings.showRemaining && placed.length ? left + ' left in ' + emptyCount + (emptyCount === 1 ? ' cell: ' : ' cells: ') + shown : shown;
+        txt = settings.showRemaining && placed.length ? left + ' left in ' + plural(emptyCount, 'cell') + ': ' + shown : shown;
       }
-      t.textContent = txt;
-      if (!combos.length) t.className = 'muted';
-      line.appendChild(t);
+      line.appendChild(el('div', { text: txt, cls: combos.length ? '' : 'muted' }));
       h.appendChild(line);
     }
   }
 
+  // ---------------- zoom ----------------
+  let zoom = 1;
+  const ZMIN = 1, ZMAX = 4;
+  function baseSize() {
+    const area = $('.board-area'); const wide = window.innerWidth >= 900 && window.innerHeight >= 560;
+    const availW = wide ? Math.min(640, window.innerWidth - 480) : Math.min(560, area.clientWidth || window.innerWidth - 32);
+    const availH = wide ? window.innerHeight - 130 : window.innerHeight - 400;
+    return Math.max(240, Math.floor(Math.min(availW, Math.max(availH, 300))));
+  }
+  function autoZoom() {
+    // start big grids zoomed in so squares are at least ~34px (easy to tap); laptops fit the whole grid
+    if (!model) return 1;
+    const base = baseSize(), cell = base / model.n;
+    const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    return coarse && cell < 34 ? Math.min(ZMAX, 34 / cell) : 1;
+  }
+  function layoutBoard() {
+    if (!model) return;
+    const base = baseSize(), wrap = $('#board-wrap'), board = $('#board');
+    wrap.style.width = base + 'px'; wrap.style.height = base + 'px';
+    board.style.width = Math.round(base * zoom) + 'px';
+    $('#btn-zoom-out').disabled = zoom <= ZMIN + 0.01;
+    $('#btn-zoom-in').disabled = zoom >= ZMAX - 0.01;
+    $('.zoom').classList.toggle('small', base < 340);
+  }
+  function setZoom(z, cx, cy) {
+    const wrap = $('#board-wrap'); const old = zoom;
+    z = Math.max(ZMIN, Math.min(ZMAX, z)); if (Math.abs(z - old) < 0.001) return;
+    // keep the point under (cx, cy) in place while zooming
+    const rect = wrap.getBoundingClientRect();
+    if (cx == null) { cx = rect.left + rect.width / 2; cy = rect.top + rect.height / 2; }
+    const px = wrap.scrollLeft + (cx - rect.left), py = wrap.scrollTop + (cy - rect.top);
+    zoom = z; layoutBoard();
+    wrap.scrollLeft = px * z / old - (cx - rect.left);
+    wrap.scrollTop = py * z / old - (cy - rect.top);
+  }
+  function scrollToSel() {
+    if (sel < 0 || zoom <= 1.01) return;
+    const c = $('#board').children[sel]; if (!c) return;
+    const wrap = $('#board-wrap'), cr = c.getBoundingClientRect(), wr = wrap.getBoundingClientRect(), pad = cr.width;
+    if (cr.left < wr.left + pad) wrap.scrollLeft -= wr.left + pad - cr.left;
+    else if (cr.right > wr.right - pad) wrap.scrollLeft += cr.right - (wr.right - pad);
+    if (cr.top < wr.top + pad) wrap.scrollTop -= wr.top + pad - cr.top;
+    else if (cr.bottom > wr.bottom - pad) wrap.scrollTop += cr.bottom - (wr.bottom - pad);
+  }
+  $('#btn-zoom-in').addEventListener('click', () => setZoom(zoom * 1.35));
+  $('#btn-zoom-out').addEventListener('click', () => setZoom(zoom / 1.35));
+  $('#btn-zoom-fit').addEventListener('click', () => setZoom(1));
+  window.addEventListener('resize', () => { if (!$('#screen-game').hidden) layoutBoard(); });
+  // pinch with two fingers; one finger still scrolls the grid
+  const pointers = new Map(); let pinch = null; let pinchMoved = false;
+  const wrapEl = $('#board-wrap');
+  wrapEl.addEventListener('pointerdown', e => { if (e.pointerType !== 'touch') return; pointers.set(e.pointerId, e); if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), z: zoom }; pinchMoved = false; } });
+  wrapEl.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return; pointers.set(e.pointerId, e);
+    if (pinch && pointers.size === 2) { const [a, b] = [...pointers.values()]; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if (Math.abs(d - pinch.d) > 8) pinchMoved = true; setZoom(pinch.z * d / pinch.d, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2); }
+  });
+  const endPointer = e => { pointers.delete(e.pointerId); if (pointers.size < 2) pinch = null; };
+  wrapEl.addEventListener('pointerup', endPointer); wrapEl.addEventListener('pointercancel', endPointer);
+  wrapEl.addEventListener('touchmove', e => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  wrapEl.addEventListener('wheel', e => { if (!e.ctrlKey) return; e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12), e.clientX, e.clientY); }, { passive: false });
+
   // ---------------- input ----------------
-  function snapshot(i) { return { i, v: game.vals[i], n: game.notes[i], peers: null }; }
   function enter(d) {
     if (!game || game.solved || paused || sel < 0) return;
     const i = sel;
@@ -253,9 +349,7 @@
       game.wrong = (game.wrong || []).filter(x => x !== i);
       vibrate(8);
     }
-    startClock();
-    persist();
-    renderGame();
+    startClock(); persist(); renderGame();
     if (!notesMode) checkSolved();
   }
   function pushUndo(changes) { undoStack.push(changes); if (undoStack.length > 500) undoStack.shift(); redoStack = []; }
@@ -265,7 +359,7 @@
     for (const c of changes) { game.vals[c.i] = c.v; game.notes[c.i] = c.n; }
     to.push(back);
     sel = changes[0].i;
-    persist(); renderGame();
+    persist(); renderGame(); scrollToSel();
   }
   function moveSel(dr, dc) {
     if (!model) return;
@@ -273,18 +367,18 @@
     for (let k = 0; k < n * n; k++) {
       r += dr; c += dc;
       if (r < 0 || c < 0 || r >= n || c >= n) return;
-      if (!model.blocks[r][c]) { sel = r * n + c; renderGame(); return; }
+      if (!model.blocks[r][c]) { sel = r * n + c; renderGame(); scrollToSel(); return; }
     }
   }
   function nextEmpty(back) {
     const w = model.whites; let k = w.indexOf(sel);
-    for (let t = 0; t < w.length; t++) { k = (k + (back ? -1 : 1) + w.length) % w.length; if (!game.vals[w[k]]) { sel = w[k]; renderGame(); return; } }
+    for (let t = 0; t < w.length; t++) { k = (k + (back ? -1 : 1) + w.length) % w.length; if (!game.vals[w[k]]) { sel = w[k]; renderGame(); scrollToSel(); return; } }
   }
   function check() {
     if (!game || game.solved) return;
     game.wrong = model.whites.filter(i => game.vals[i] && game.vals[i] !== model.solution[i]);
     persist(); renderGame();
-    toast(game.wrong.length ? game.wrong.length + (game.wrong.length === 1 ? ' square is' : ' squares are') + ' wrong' : 'No mistakes so far');
+    toast(game.wrong.length ? plural(game.wrong.length, 'square is', 'squares are') + ' wrong' : 'No mistakes so far');
   }
   function hint() {
     if (!game || game.solved || paused) return;
@@ -295,7 +389,7 @@
     game.vals[i] = model.solution[i]; game.notes[i] = 0; game.hints++;
     game.hinted = (game.hinted || []).concat(i);
     game.wrong = (game.wrong || []).filter(x => x !== i);
-    sel = i; startClock(); persist(); renderGame(); checkSolved();
+    sel = i; startClock(); persist(); renderGame(); scrollToSel(); checkSolved();
   }
   function restart() {
     dialog('Restart this puzzle?', [p('Your entries and notes will be cleared. The timer keeps running.')], [
@@ -315,26 +409,39 @@
     pauseClock();
     game.solved = true;
     const t = Math.round(game.elapsed);
+    const prevBest = bestTime(game.difficulty, game.n);
     const prev = stats.records[game.id];
     if (!prev || t < prev.t) stats.records[game.id] = { d: game.difficulty, n: game.n, t, at: new Date().toISOString(), daily: game.daily || undefined, h: game.hints };
     save(KEY.stats, stats);
-    persist();
+    const entry = { uid: game.uid, id: game.id, rows: game.rows, n: game.n, difficulty: game.difficulty, daily: game.daily || null,
+      time: t, hints: game.hints, startedAt: game.startedAt || Date.now(), finishedAt: Date.now(), name: game.name || '', desc: game.desc || '' };
+    H.put(entry).catch(() => { });
+    games = games.filter(g => g.uid !== game.uid); saveGames();
     renderGame();
     vibrate([20, 40, 20]);
-    const best = bestTime(game.difficulty, game.n);
-    const body = [p('Time: ' + fmtTime(t) + (game.hints ? ' · ' + game.hints + (game.hints === 1 ? ' hint' : ' hints') : ''))];
-    if (best === t && Object.keys(stats.records).length > 1) body.push(p('New best for ' + game.difficulty + ' ' + sizeLabel(game.n) + '!'));
-    if (game.daily) body.push(p('Daily streak: ' + streak().current + ' days'));
+    const body = [p('Time: ' + fmtTime(t) + (game.hints ? ' · ' + plural(game.hints, 'hint') : ''))];
+    if (prevBest !== null && t < prevBest) body.push(p('New best for ' + game.difficulty + ' ' + sizeLabel(game.n) + '!'));
+    if (game.daily) body.push(p('Daily streak: ' + plural(streak().current, 'day')));
+    body.push(p('Saved to your history.'));
     dialog('Solved!', body, [
       { label: 'New game', cls: 'primary', run: () => show('new') },
       { label: 'Menu', run: () => show('menu') },
       { label: 'Look at the grid' }]);
   }
 
+  function renameDialog(item, onSave) {
+    const name = el('input', { type: 'text', maxlength: '60', placeholder: 'e.g. Train puzzle' }); name.value = item.name || '';
+    const desc = el('textarea', { maxlength: '400', placeholder: 'Anything you want to remember about this game' }); desc.value = item.desc || '';
+    dialog('Name this game', [
+      el('label', { cls: 'field' }, ['Name', name]),
+      el('label', { cls: 'field' }, ['Description', desc])], [
+      { label: 'Save', cls: 'primary', run: () => { item.name = name.value.trim(); item.desc = desc.value.trim(); onSave(); } },
+      { label: 'Cancel' }]);
+  }
+
   // board taps
   $('#board').addEventListener('click', e => {
-    const c = e.target.closest('.cell.white'); if (!c) return;
-    if (paused) return;
+    const c = e.target.closest('.cell.white'); if (!c || paused || pinchMoved) { pinchMoved = false; return; }
     sel = +c.dataset.i; renderGame();
   });
   $('#pad').addEventListener('click', e => { const b = e.target.closest('button'); if (b) enter(+b.dataset.n); });
@@ -346,11 +453,12 @@
   $('#btn-restart').addEventListener('click', restart);
   $('#btn-pause').addEventListener('click', togglePause);
   $('#btn-resume').addEventListener('click', togglePause);
+  $('#btn-rename').addEventListener('click', () => { if (game && !game.solved) renameDialog(game, () => { persist(); renderTitle(); }); });
 
   document.addEventListener('keydown', e => {
     if (!$('#overlay').hidden) { if (e.key === 'Escape') closeDialog(); return; }
     if ($('#screen-game').hidden || !game) return;
-    if (e.target.matches && e.target.matches('input, textarea')) return;
+    if (e.target.matches && e.target.matches('input, textarea, select')) return;
     const k = e.key;
     if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'Z')) { e.preventDefault(); if (e.shiftKey) applyHistory(redoStack, undoStack); else applyHistory(undoStack, redoStack); return; }
     if ((e.ctrlKey || e.metaKey) && (k === 'y' || k === 'Y')) { e.preventDefault(); applyHistory(redoStack, undoStack); return; }
@@ -366,28 +474,32 @@
     else if (k === 'c' || k === 'C') { if (settings.mistakes !== 'off') check(); }
     else if (k === 'h' || k === 'H') hint();
     else if (k === 'r' || k === 'R') restart();
+    else if (k === '+' || k === '=') setZoom(zoom * 1.25);
+    else if (k === '-' || k === '_') setZoom(zoom / 1.25);
     else if (k === ' ') { togglePause(); e.preventDefault(); }
   });
 
   // ---------------- puzzles ----------------
   function pickFromPack(n, difficulty) {
-    const pack = (window.KAKURO_PACKS || []).filter(p => p.n === n && p.difficulty === difficulty);
-    const all = (window.KAKURO_PACKS || []).filter(p => p.n === n);
-    const pool = pack.length ? pack : all;
+    const packs = window.KAKURO_PACKS || [];
+    const pack = packs.filter(q => q.n === n && q.difficulty === difficulty);
+    const pool = pack.length ? pack : packs.filter(q => q.n === n);
     if (!pool.length) return null;
-    const unsolved = pool.filter(p => !stats.records[hashRows(p.rows)]);
+    const open = new Set(games.map(g => g.id));
+    const unsolved = pool.filter(q => { const id = hashRows(q.rows); return !stats.records[id] && !open.has(id); });
     const from = unsolved.length ? unsolved : pool;
     return from[Math.floor(Math.random() * from.length)];
   }
-  function makePuzzle(n, difficulty, seed) {
-    if (n > LIVE_MAX) return pickFromPack(n, difficulty) || E.generate(n, difficulty, seed, 8000);
-    return E.generate(n, difficulty, seed, 4000) || pickFromPack(n, difficulty);
+  function makePuzzle(n, difficulty) {
+    if (n > LIVE_MAX) return pickFromPack(n, difficulty) || (n <= 12 ? E.generate(n, difficulty, null, 8000) : null);
+    return E.generate(n, difficulty, null, 4000) || pickFromPack(n, difficulty);
   }
   function startNew(n, difficulty) {
-    const btn = $('#btn-start'); btn.disabled = true; const old = btn.lastChild.textContent; btn.lastChild.textContent = 'Making a puzzle…';
+    if (games.length >= MAX_SAVED) { tooManyGames(() => startNew(n, difficulty)); return; }
+    const btn = $('#btn-start'); btn.disabled = true; const label = btn.lastChild; const old = label.textContent; label.textContent = 'Making a puzzle…';
     setTimeout(() => {
       const puz = makePuzzle(n, difficulty);
-      btn.disabled = false; btn.lastChild.textContent = old;
+      btn.disabled = false; label.textContent = old;
       if (!puz) { toast('Could not make a puzzle of that size. Try again or pick a smaller grid.'); return; }
       save(KEY.last, { n, difficulty });
       newGameFromPuzzle(puz, difficulty);
@@ -396,41 +508,38 @@
   function dailySeed(dateStr) { let h = 7; for (const ch of 'kakuro-daily-' + dateStr) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0; return h || 1; }
   function startDaily() {
     const d = today();
-    if (game && game.daily === d && !game.solved) { startGame(); return; }
-    const rec = Object.values(stats.records).find(r => r.daily === d);
+    const open = games.find(g => g.daily === d);
+    if (open) { openGame(open); return; }
+    if (games.length >= MAX_SAVED) { tooManyGames(startDaily); return; }
+    const done = Object.values(stats.records).some(r => r.daily === d);
     toast('Making today\u2019s puzzle…');
     setTimeout(() => {
       // same seed everywhere: the daily puzzle is identical on every device
       const puz = E.generate(8, 'Medium', dailySeed(d), 20000);
       if (!puz) { toast('Could not make today\u2019s puzzle'); return; }
       newGameFromPuzzle(puz, 'Medium', d);
-      if (rec) toast('You already solved today\u2019s puzzle. Playing again won\u2019t change your streak.');
+      if (done) toast('You already solved today\u2019s puzzle. Playing again won\u2019t change your streak.');
     }, 30);
   }
 
-  // ---------------- screens ----------------
+  // ---------------- menu & new game ----------------
+  function progressText(g) {
+    const total = E.fromSolution(g.rows).whites.length, filled = g.vals.filter(v => v).length;
+    return fmtTime(g.elapsed) + ' played · ' + filled + ' of ' + total + ' squares';
+  }
   function renderMenu() {
-    const g = load(KEY.game, null);
-    if (g && !g.solved && g.rows) {
-      if (!game || game.id !== g.id) game = g;
-      $('#btn-continue').hidden = false;
-      $('#continue-title').textContent = (g.daily ? 'Daily' : g.difficulty) + ' · ' + sizeLabel(g.n);
-      const filled = g.vals.filter(v => v).length;
-      const total = E.fromSolution(g.rows).whites.length;
-      $('#continue-sub').textContent = fmtTime(g.elapsed) + ' played · ' + filled + ' of ' + total + ' squares filled';
-    } else $('#btn-continue').hidden = true;
+    const recent = games.slice().sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    $('#btn-continue').hidden = !recent;
+    if (recent) {
+      $('#continue-title').textContent = gameTitle(recent);
+      $('#continue-sub').textContent = progressText(recent);
+      $('#btn-continue').onclick = () => openGame(recent);
+    }
+    $('#saved-sub').textContent = games.length ? plural(games.length, 'unfinished game') + ' of ' + MAX_SAVED : 'Up to ' + MAX_SAVED + ' unfinished games';
+    H.count().then(c => { $('#history-sub').textContent = c ? plural(c, 'finished game') + ', searchable' : 'Every game you finish'; }).catch(() => { });
     const st = streak();
     const doneToday = Object.values(stats.records).some(r => r.daily === today());
-    $('#daily-sub').textContent = doneToday ? 'Solved today ✓ · streak: ' + st.current + (st.current === 1 ? ' day' : ' days') : 'A new 8×8 every day' + (st.current ? ' · streak: ' + st.current + (st.current === 1 ? ' day' : ' days') : '');
-  }
-  $('#btn-continue').addEventListener('click', () => { if (game) { model = null; startGameResume(); } });
-  function startGameResume() {
-    model = E.fromSolution(game.rows);
-    sel = model.whites.find(i => !game.vals[i]); if (sel === undefined) sel = model.whites[0];
-    notesMode = false; undoStack = []; redoStack = []; paused = false;
-    buildBoard($('#board'), model, true);
-    $('#puzzle-name').textContent = (game.daily ? 'Daily · ' : game.difficulty + ' · ') + sizeLabel(game.n);
-    renderGame(); show('game');
+    $('#daily-sub').textContent = doneToday ? 'Solved today ✓ · streak: ' + plural(st.current, 'day') : 'A new 8×8 every day' + (st.current ? ' · streak: ' + plural(st.current, 'day') : '');
   }
   $('#btn-daily').addEventListener('click', startDaily);
 
@@ -438,148 +547,269 @@
   function renderNew() {
     const sp = $('#size-pills'); sp.replaceChildren();
     for (const n of SIZES) {
-      const b = document.createElement('button'); b.className = 'pill'; b.setAttribute('role', 'radio');
-      b.setAttribute('aria-checked', String(choice.n === n)); b.textContent = sizeLabel(n);
-      b.addEventListener('click', () => { choice.n = n; renderNew(); }); sp.appendChild(b);
+      sp.appendChild(el('button', { cls: 'pill', role: 'radio', 'aria-checked': String(choice.n === n), text: sizeLabel(n), onclick: () => { choice.n = n; renderNew(); } }));
     }
     const dp = $('#diff-pills'); dp.replaceChildren();
     for (const [d, sub] of DIFFS) {
-      const b = document.createElement('button'); b.className = 'pill'; b.setAttribute('role', 'radio');
-      b.setAttribute('aria-checked', String(choice.difficulty === d));
-      b.append(d); const s = document.createElement('small'); s.textContent = sub; b.appendChild(s);
-      b.addEventListener('click', () => { choice.difficulty = d; renderNew(); }); dp.appendChild(b);
+      dp.appendChild(el('button', { cls: 'pill', role: 'radio', 'aria-checked': String(choice.difficulty === d), onclick: () => { choice.difficulty = d; renderNew(); } }, [d, el('small', { text: sub })]));
     }
-    const packCount = (window.KAKURO_PACKS || []).filter(p => p.n === choice.n && p.difficulty === choice.difficulty).length;
-    $('#new-note').textContent = choice.n > LIVE_MAX ? 'Big grids come from a built-in set of ' + packCount + ' puzzles at this level.' : 'A fresh puzzle with exactly one solution is made on your device.';
+    const packCount = (window.KAKURO_PACKS || []).filter(q => q.n === choice.n && q.difficulty === choice.difficulty).length;
+    $('#new-note').textContent = choice.n > LIVE_MAX ? 'Big grids come from a built-in set of ' + plural(packCount, 'puzzle') + ' at this level. Zoom in with two fingers or the + button.' : 'A fresh puzzle with exactly one solution is made on your device.';
   }
   $('#btn-start').addEventListener('click', () => startNew(choice.n, choice.difficulty));
 
+  // ---------------- saved games ----------------
+  function matches(item, q) {
+    if (!q) return true;
+    const hay = [item.name, item.desc, item.difficulty, sizeLabel(item.n), item.n + 'x' + item.n, item.daily, fmtDate(item.finishedAt || item.startedAt)].join(' ').toLowerCase();
+    return q.toLowerCase().split(/\s+/).every(w => hay.includes(w));
+  }
+  function renderSaved() {
+    const q = $('#saved-search').value.trim();
+    const list = $('#saved-list'); list.replaceChildren();
+    const items = games.slice().sort((a, b) => b.updatedAt - a.updatedAt).filter(g => matches(g, q));
+    if (!items.length) list.appendChild(el('div', { cls: 'list-empty', text: games.length ? 'No saved game matches that search.' : 'No unfinished games. Start one from New game.' }));
+    for (const g of items) {
+      list.appendChild(el('button', { cls: 'list-item', onclick: () => savedActions(g) }, [
+        el('span', { cls: 'main' }, [el('b', { text: gameTitle(g) }), el('small', { text: (g.name ? (g.daily ? 'Daily' : g.difficulty) + ' · ' + sizeLabel(g.n) + ' · ' : '') + progressText(g) }), g.desc ? el('small', { text: g.desc }) : null])]));
+    }
+  }
+  $('#saved-search').addEventListener('input', renderSaved);
+  function savedActions(g) {
+    dialog(gameTitle(g), [p(progressText(g)), g.desc ? p(g.desc) : el('span')], [
+      { label: 'Continue', cls: 'primary', run: () => openGame(g) },
+      { label: 'Name and description', run: () => renameDialog(g, () => { saveGames(); renderSaved(); }) },
+      { label: 'Delete', cls: 'danger', run: () => dialog('Delete this game?', [p('Your progress on it will be lost.')], [
+        { label: 'Delete', cls: 'danger', run: () => { games = games.filter(x => x !== g); saveGames(); if (game === g) game = null; renderSaved(); } }, { label: 'Cancel' }]) },
+      { label: 'Close' }]);
+  }
+
+  // ---------------- history ----------------
+  let historyCache = [], historyShown = 50;
+  async function renderHistory(reload) {
+    if (reload) { historyCache = await H.all().catch(() => []); historyShown = 50; fillHistoryFilters(); }
+    const q = $('#history-search').value.trim(), fs = $('#history-size').value, fd = $('#history-diff').value;
+    const items = historyCache.filter(h => (!fs || String(h.n) === fs) && (!fd || h.difficulty === fd) && matches(h, q));
+    const list = $('#history-list'); list.replaceChildren();
+    if (!items.length) list.appendChild(el('div', { cls: 'list-empty', text: historyCache.length ? 'No finished game matches.' : 'Games you finish will appear here.' }));
+    for (const h of items.slice(0, historyShown)) {
+      list.appendChild(el('button', { cls: 'list-item', onclick: () => historyActions(h) }, [
+        el('span', { cls: 'main' }, [el('b', { text: gameTitle(h) }), el('small', { text: fmtDate(h.finishedAt) + (h.name ? ' · ' + (h.daily ? 'Daily' : h.difficulty) + ' ' + sizeLabel(h.n) : '') + (h.hints ? ' · ' + plural(h.hints, 'hint') : '') }), h.desc ? el('small', { text: h.desc }) : null]),
+        el('span', { cls: 'side-val', text: fmtTime(h.time) })]));
+    }
+    $('#history-more').hidden = items.length <= historyShown;
+  }
+  function fillHistoryFilters() {
+    const sizes = [...new Set(historyCache.map(h => h.n))].sort((a, b) => a - b);
+    const ss = $('#history-size'), keep = ss.value; ss.replaceChildren(el('option', { value: '', text: 'All sizes' }));
+    for (const n of sizes) ss.appendChild(el('option', { value: String(n), text: sizeLabel(n) }));
+    ss.value = sizes.includes(+keep) ? keep : '';
+    const ds = $('#history-diff'); if (ds.options.length < 2) for (const [d] of DIFFS) ds.appendChild(el('option', { value: d, text: d }));
+  }
+  $('#history-search').addEventListener('input', () => renderHistory(false));
+  $('#history-size').addEventListener('change', () => renderHistory(false));
+  $('#history-diff').addEventListener('change', () => renderHistory(false));
+  $('#history-more').addEventListener('click', () => { historyShown += 50; renderHistory(false); });
+  function historyActions(h) {
+    const m = E.fromSolution(h.rows); const b = el('div', { cls: 'board mini' }); buildBoard(b, m, false); fillBoard(b, m, m.solution);
+    dialog(gameTitle(h), [p(fmtDate(h.finishedAt) + ' · ' + fmtTime(h.time) + (h.hints ? ' · ' + plural(h.hints, 'hint') : '')), h.desc ? p(h.desc) : el('span'), b], [
+      { label: 'Play it again', cls: 'primary', run: () => { if (games.length >= MAX_SAVED) { tooManyGames(() => replay(h)); return; } replay(h); } },
+      { label: 'Name and description', run: () => renameDialog(h, () => { H.put(h).then(() => renderHistory(false)); }) },
+      { label: 'Delete from history', cls: 'danger', run: () => dialog('Delete from history?', [p('This removes the game from your history. Your statistics are kept.')], [
+        { label: 'Delete', cls: 'danger', run: () => { H.remove(h.uid).then(() => renderHistory(true)); } }, { label: 'Cancel' }]) },
+      { label: 'Close' }]);
+  }
+  function replay(h) {
+    newGameFromPuzzle({ rows: h.rows }, h.difficulty, null);
+    if (h.name) { game.name = h.name + ' (again)'; game.desc = h.desc || ''; persist(); renderTitle(); }
+  }
+
+  // ---------------- settings ----------------
   function renderSettings() {
     for (const seg of $$('.seg[data-setting]')) for (const b of $$('button', seg)) b.setAttribute('aria-pressed', String(settings[seg.dataset.setting] === b.dataset.v));
     for (const inp of $$('input[data-setting]')) inp.checked = !!settings[inp.dataset.setting];
     const sw = $('#swatches'); sw.replaceChildren();
     for (const [name, col] of ACCENTS) {
-      const b = document.createElement('button'); b.style.background = col; b.setAttribute('aria-label', name + ' accent');
-      b.setAttribute('aria-pressed', String(settings.accent.toLowerCase() === col.toLowerCase()));
-      b.addEventListener('click', () => { settings.accent = col; saveSettings(); renderSettings(); }); sw.appendChild(b);
+      const b = el('button', { 'aria-label': name + ' accent', 'aria-pressed': String(settings.accent.toLowerCase() === col.toLowerCase()), onclick: () => { settings.accent = col; saveSettings(); renderSettings(); } });
+      b.style.background = col; sw.appendChild(b);
     }
     $('#version').textContent = VERSION;
   }
   function saveSettings() { save(KEY.settings, settings); applySettings(); if (game && model) renderGame(); }
   for (const seg of $$('.seg[data-setting]')) seg.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; settings[seg.dataset.setting] = b.dataset.v; saveSettings(); renderSettings(); });
   for (const inp of $$('input[data-setting]')) inp.addEventListener('change', () => { settings[inp.dataset.setting] = inp.checked; saveSettings(); });
-  $('#btn-reset').addEventListener('click', () => dialog('Reset statistics?', [p('This clears solved puzzles, best times and your daily streak on this device. It cannot be undone.')], [
+  $('#btn-reset').addEventListener('click', () => dialog('Reset statistics?', [p('This clears best times and your daily streak on this device. Your history and saved games are kept.')], [
     { label: 'Reset', cls: 'danger', run: () => { stats = { records: {}, started: 0 }; save(KEY.stats, stats); toast('Statistics reset'); } }, { label: 'Cancel' }]));
 
+  // ---------------- statistics ----------------
   function bestTime(d, n) { let b = null; for (const r of Object.values(stats.records)) if (r.d === d && (n == null || r.n === n) && (b === null || r.t < b)) b = r.t; return b; }
   function streak() {
     const days = new Set(Object.values(stats.records).map(r => r.daily).filter(Boolean));
     let best = 0, run = 0, prev = null;
     for (const d of Array.from(days).sort()) { const t = Date.parse(d + 'T12:00:00'); run = prev !== null && Math.round((t - prev) / 864e5) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = t; }
     let current = 0; const dt = new Date(); dt.setHours(12, 0, 0, 0);
-    const key = x => x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0');
-    if (!days.has(key(dt))) dt.setDate(dt.getDate() - 1); // today not done yet: the streak still counts until midnight
-    while (days.has(key(dt))) { current++; dt.setDate(dt.getDate() - 1); }
+    if (!days.has(dayKey(dt))) dt.setDate(dt.getDate() - 1); // today not done yet: the streak still counts until midnight
+    while (days.has(dayKey(dt))) { current++; dt.setDate(dt.getDate() - 1); }
     return { current, best };
   }
   function renderStats() {
     const recs = Object.values(stats.records);
     const st = streak();
     const tiles = $('#stat-tiles'); tiles.replaceChildren();
-    for (const [val, label] of [[recs.length, 'Solved'], [st.current, 'Daily streak'], [st.best, 'Best streak']]) {
-      const t = document.createElement('div'); t.className = 'tile'; const b = document.createElement('b'); b.textContent = val; const s = document.createElement('small'); s.textContent = label; t.append(b, s); tiles.appendChild(t);
-    }
+    for (const [val, label] of [[recs.length, 'Puzzles solved'], [st.current, 'Daily streak'], [st.best, 'Best streak']]) tiles.appendChild(el('div', { cls: 'tile' }, [el('b', { text: val }), el('small', { text: label })]));
     const tbl = $('#stats-table'); tbl.replaceChildren();
-    const head = document.createElement('tr'); for (const h of ['Difficulty', 'Solved', 'Best', 'Average']) { const th = document.createElement('th'); th.textContent = h; head.appendChild(th); } tbl.appendChild(head);
+    tbl.appendChild(el('tr', null, ['Difficulty', 'Solved', 'Best', 'Average'].map(h => el('th', { text: h }))));
     for (const [d] of DIFFS) {
       const rs = recs.filter(r => r.d === d);
-      const tr = document.createElement('tr');
       const avg = rs.length ? rs.reduce((s, r) => s + r.t, 0) / rs.length : null;
-      for (const v of [d, rs.length, rs.length ? fmtTime(Math.min(...rs.map(r => r.t))) : '–', avg !== null ? fmtTime(avg) : '–']) { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); }
-      tbl.appendChild(tr);
+      tbl.appendChild(el('tr', null, [d, rs.length, rs.length ? fmtTime(Math.min(...rs.map(r => r.t))) : '–', avg !== null ? fmtTime(avg) : '–'].map(v => el('td', { text: v }))));
     }
   }
   let helpBuilt = false;
   function renderHelp() {
     if (helpBuilt) return; helpBuilt = true;
     const m = E.fromSolution(['###', '#13', '#79']);
-    const el = $('#help-board'); buildBoard(el, m, false);
-    for (const i of m.whites) el.children[i].children[0].textContent = m.solution[i];
+    const b = $('#help-board'); buildBoard(b, m, false); fillBoard(b, m, m.solution);
   }
 
-  // ---------------- progress sharing ----------------
-  // Progress is packed into a link: deflate-compressed JSON, base64url, after #sync=
-  async function packProgress() {
-    const g = load(KEY.game, null);
-    const data = { v: 1, at: Date.now(), records: stats.records, started: stats.started || 0, game: g && !g.solved ? g : null };
-    const json = JSON.stringify(data);
-    let bytes = new TextEncoder().encode(json), tag = 'j';
+  // ---------------- sync & backup ----------------
+  // A sync code holds: best results, unfinished games, and finished games (all, or only those since the last share).
+  async function collect(since) {
+    const hist = await H.all().catch(() => []);
+    return { v: 2, at: Date.now(), since: since || 0, records: stats.records, started: stats.started || 0,
+      games: games, history: hist.filter(h => (h.finishedAt || 0) > (since || 0)) };
+  }
+  async function encode(data) {
+    let bytes = new TextEncoder().encode(JSON.stringify(data)), tag = 'j';
     if (window.CompressionStream) {
       const cs = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
       bytes = new Uint8Array(await new Response(cs).arrayBuffer()); tag = 'z';
     }
-    let bin = ''; for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     return tag + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
-  async function unpackProgress(code) {
+  async function decode(code) {
     const tag = code[0]; const b64 = code.slice(1).replace(/-/g, '+').replace(/_/g, '/');
     const bin = atob(b64); let bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     if (tag === 'z') { const ds = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')); bytes = new Uint8Array(await new Response(ds).arrayBuffer()); }
-    const data = JSON.parse(new TextDecoder().decode(bytes));
-    if (!data || data.v !== 1 || typeof data.records !== 'object') throw new Error('bad data');
+    return checkData(JSON.parse(new TextDecoder().decode(bytes)));
+  }
+  function checkData(data) {
+    if (!data || typeof data.records !== 'object') throw new Error('bad data');
+    if (data.v === 1) { data.games = data.game ? [Object.assign({ uid: uid(), startedAt: data.game.updatedAt || 0 }, data.game)] : []; data.history = []; data.since = 0; }
+    data.games = (data.games || []).filter(g => g && Array.isArray(g.rows) && Array.isArray(g.vals));
+    data.history = (data.history || []).filter(h => h && h.uid && Array.isArray(h.rows));
     return data;
   }
-  function mergeProgress(data) {
-    let added = 0, improved = 0;
+  async function merge(data) {
+    const res = { records: 0, faster: 0, history: 0, games: 0, dropped: 0 };
     for (const [id, r] of Object.entries(data.records || {})) {
       if (!r || typeof r.t !== 'number') continue;
       const mine = stats.records[id];
-      if (!mine) { stats.records[id] = r; added++; }
-      else if (r.t < mine.t) { stats.records[id] = Object.assign({}, mine, { t: r.t, h: r.h }); improved++; }
+      if (!mine) { stats.records[id] = r; res.records++; }
+      else if (r.t < mine.t) { stats.records[id] = Object.assign({}, mine, { t: r.t, h: r.h }); res.faster++; }
     }
     stats.started = Math.max(stats.started || 0, data.started || 0);
     save(KEY.stats, stats);
-    let tookGame = false;
-    const mineGame = load(KEY.game, null);
-    const theirs = data.game;
-    if (theirs && theirs.rows && !stats.records[theirs.id] && (!mineGame || mineGame.solved || (theirs.updatedAt || 0) > (mineGame.updatedAt || 0))) {
-      save(KEY.game, theirs); game = theirs; tookGame = true;
+    const hist = await H.all().catch(() => []);
+    const have = new Map(hist.map(h => [h.uid, h]));
+    const toPut = [];
+    for (const h of data.history) { const mine = have.get(h.uid); if (!mine) { toPut.push(h); res.history++; } else if (!mine.name && h.name) toPut.push(Object.assign({}, mine, { name: h.name, desc: h.desc })); }
+    if (toPut.length) await H.put(toPut);
+    const finished = new Set([...have.keys(), ...data.history.map(h => h.uid)]);
+    const byUid = new Map(games.map(g => [g.uid, g]));
+    for (const g of data.games) {
+      const mine = byUid.get(g.uid);
+      if (!mine) { byUid.set(g.uid, g); res.games++; } else if ((g.updatedAt || 0) > (mine.updatedAt || 0)) byUid.set(g.uid, g);
     }
-    return { added, improved, tookGame };
+    let all = [...byUid.values()].filter(g => !finished.has(g.uid)).sort((a, b) => b.updatedAt - a.updatedAt);
+    if (all.length > MAX_SAVED) { res.dropped = all.length - MAX_SAVED; all = all.slice(0, MAX_SAVED); }
+    const openUid = game && game.uid; games = all; saveGames();
+    if (openUid) game = games.find(g => g.uid === openUid) || null;
+    return res;
   }
-  function syncBase() {
-    // the link must point at where the app is hosted; a local file path only works on this computer
-    return location.href.split('#')[0];
+  function mergeSummary(r) {
+    const parts = [];
+    if (r.history) parts.push(plural(r.history, 'finished game'));
+    if (r.records) parts.push(plural(r.records, 'new best result'));
+    if (r.faster) parts.push(plural(r.faster, 'faster time'));
+    if (r.games) parts.push(plural(r.games, 'unfinished game'));
+    let s = parts.length ? 'Added ' + parts.join(', ') + '.' : 'Nothing new: this device already had everything.';
+    if (r.dropped) s += ' ' + plural(r.dropped, 'older unfinished game was', 'older unfinished games were') + ' left out (limit ' + MAX_SAVED + ').';
+    return s;
+  }
+  function syncBase() { return location.href.split('#')[0]; }
+  async function shareCode(data, title) {
+    const code = await encode(data);
+    const url = location.protocol === 'https:' ? syncBase() + '#sync=' + code : code;
+    syncMeta.lastShareAt = data.at; save(KEY.sync, syncMeta);
+    if (navigator.share && location.protocol === 'https:') {
+      try { await navigator.share({ title: 'Kakuro progress', text: 'Open this on your other device to sync Kakuro:', url }); toast('Shared'); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    const ta = el('textarea', { readonly: '' }); ta.value = url;
+    dialog(title || 'Sync code', [p('Send this to your other device, for example in WhatsApp. There, tap the link, or paste it into Settings → Import.'), ta], [
+      { label: 'Copy', cls: 'primary', keepOpen: true, run: async () => { try { await navigator.clipboard.writeText(url); toast('Copied'); } catch (e) { ta.select(); document.execCommand('copy'); toast('Copied'); } } },
+      { label: 'Done' }]);
   }
   async function shareProgress() {
-    try {
-      const code = await packProgress();
-      const url = syncBase() + '#sync=' + code;
-      if (navigator.share && location.protocol === 'https:') {
-        try { await navigator.share({ title: 'Kakuro progress', text: 'Open this on your other device to sync Kakuro progress:', url }); return; }
-        catch (e) { if (e && e.name === 'AbortError') return; }
-      }
-      const ta = document.createElement('textarea'); ta.readOnly = true; ta.value = url;
-      dialog('Sync link', [p('Send this link to your other device, for example in WhatsApp, and open it there.'), ta], [
-        { label: 'Copy link', cls: 'primary', keepOpen: true, run: async () => { try { await navigator.clipboard.writeText(url); toast('Link copied'); } catch (e) { ta.select(); document.execCommand('copy'); toast('Link copied'); } } },
-        { label: 'Done' }]);
-    } catch (e) { toast('Could not make a sync link'); }
+    const hist = await H.all().catch(() => []);
+    const since = syncMeta.lastShareAt || 0;
+    const newCount = hist.filter(h => (h.finishedAt || 0) > since).length;
+    const rNew = el('input', { type: 'radio', name: 'scope', value: 'new' }), rAll = el('input', { type: 'radio', name: 'scope', value: 'all' });
+    (since ? rNew : rAll).checked = true;
+    dialog('Share progress', [
+      p('Your best results and unfinished games are always included. Choose which finished games to send:'),
+      el('label', { cls: 'choice' }, [rNew, since ? 'New since your last share (' + plural(newCount, 'game') + ')' : 'New since your last share (none yet)']),
+      el('label', { cls: 'choice' }, [rAll, 'Everything (' + plural(hist.length, 'game') + ')'])], [
+      { label: 'Share', cls: 'primary', run: async () => { try { await shareCode(await collect(rAll.checked ? 0 : since)); } catch (e) { toast('Could not make a sync code'); } } },
+      { label: 'Cancel' }]);
   }
   async function importCode(code) {
-    try {
-      const data = await unpackProgress(code);
-      const theirCount = Object.keys(data.records || {}).length;
-      dialog('Sync progress?', [p('This link holds ' + theirCount + ' solved ' + (theirCount === 1 ? 'puzzle' : 'puzzles') + (data.game ? ' and a game in progress' : '') + '. It will be merged with this device: nothing here is lost, best times are kept.')], [
-        { label: 'Merge', cls: 'primary', run: () => { const r = mergeProgress(data); toast('Synced: ' + r.added + ' new, ' + r.improved + ' faster times' + (r.tookGame ? ', game in progress updated' : '')); show('menu'); } },
-        { label: 'Cancel' }]);
-    } catch (e) { toast('That sync link is not valid'); }
+    let data;
+    try { data = await decode(code); } catch (e) { toast('That sync code is not valid'); return; }
+    dialog('Sync progress?', [p('This holds ' + plural(Object.keys(data.records).length, 'best result') + ', ' + plural(data.history.length, 'finished game') + ' and ' + plural(data.games.length, 'unfinished game') + '. It is merged with this device: nothing here is lost and best times are kept.')], [
+      { label: 'Merge', cls: 'primary', run: async () => {
+        const r = await merge(data);
+        show('menu');
+        if (data.reply) { dialog('Synced', [p(mergeSummary(r)), p('Both devices now match.')], [{ label: 'Done', cls: 'primary' }]); return; }
+        dialog('Synced', [p(mergeSummary(r)), p('Send this device\u2019s progress back, so both devices match?')], [
+          { label: 'Send back', cls: 'primary', run: () => sendBack(data) }, { label: 'Not now' }]);
+      } },
+      { label: 'Cancel' }]);
+  }
+  async function sendBack(incoming) {
+    // everything the other device didn't send: it may be missing these
+    const theirHist = new Set(incoming.history.map(h => h.uid));
+    const all = await collect(incoming.since || 0);
+    all.history = all.history.filter(h => !theirHist.has(h.uid));
+    const recs = {}; for (const [id, r] of Object.entries(stats.records)) { const t = incoming.records[id]; if (!t || r.t < t.t) recs[id] = r; }
+    all.records = recs; all.reply = true;
+    try { await shareCode(all, 'Send back'); } catch (e) { toast('Could not make a sync code'); }
   }
   $('#btn-share').addEventListener('click', shareProgress);
   $('#btn-share2').addEventListener('click', shareProgress);
   $('#btn-import').addEventListener('click', () => {
-    const ta = document.createElement('textarea'); ta.placeholder = 'Paste the sync link here';
-    dialog('Import progress', [p('Paste a sync link from your other device.'), ta], [
-      { label: 'Import', cls: 'primary', run: () => { const m = ta.value.match(/#sync=([\w-]+)/) || ta.value.trim().match(/^([jz][\w-]+)$/); if (m) importCode(m[1]); else toast('No sync link found in that text'); } },
+    const ta = el('textarea', { placeholder: 'Paste the sync code or link here' });
+    dialog('Import progress', [p('Paste a sync code or link from your other device.'), ta], [
+      { label: 'Import', cls: 'primary', run: () => { const m = ta.value.match(/#sync=([\w-]+)/) || ta.value.trim().match(/^([jz][\w-]+)$/); if (m) importCode(m[1]); else toast('No sync code found in that text'); } },
+      { label: 'Cancel' }]);
+  });
+
+  $('#btn-backup').addEventListener('click', async () => {
+    const data = await collect(0); data.settings = settings; data.kind = 'kakuro-backup';
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const a = el('a', { href: URL.createObjectURL(blob), download: 'kakuro-backup-' + today() + '.json' });
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    toast('Backup saved: ' + plural(data.history.length, 'finished game') + ', ' + plural(games.length, 'unfinished game'));
+  });
+  $('#btn-restore').addEventListener('click', () => $('#restore-file').click());
+  $('#restore-file').addEventListener('change', async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    let data;
+    try { data = checkData(JSON.parse(await f.text())); } catch (err) { toast('That file is not a Kakuro backup'); return; }
+    dialog('Restore this backup?', [p('It holds ' + plural(data.history.length, 'finished game') + ' and ' + plural(data.games.length, 'unfinished game') + '. It is merged with this device: nothing here is deleted.')], [
+      { label: 'Restore', cls: 'primary', run: async () => { const r = await merge(data); if (data.settings) { settings = Object.assign({}, DEFAULT_SETTINGS, data.settings); saveSettings(); } toast(mergeSummary(r)); show('menu'); } },
       { label: 'Cancel' }]);
   });
 
@@ -593,10 +823,10 @@
 
   // ---------------- start ----------------
   applySettings();
-  const saved = load(KEY.game, null);
-  if (saved && saved.rows) game = saved;
-  const h = location.hash.slice(1);
-  if (h.startsWith('sync=')) { history.replaceState(null, '', location.pathname + location.search); show('menu', false); importCode(h.slice(5)); }
-  else if (h === 'game' && game && !game.solved) startGameResume();
-  else show(h && h !== 'game' ? h : 'menu', false);
+  const curUid = load(KEY.current, null);
+  game = games.find(g => g.uid === curUid) || null;
+  const h0 = location.hash.slice(1);
+  if (h0.startsWith('sync=')) { history.replaceState(null, '', location.pathname + location.search); show('menu', false); importCode(h0.slice(5)); }
+  else if (h0 === 'game' && game) openGame(game);
+  else show(h0 && h0 !== 'game' ? h0 : 'menu', false);
 })();

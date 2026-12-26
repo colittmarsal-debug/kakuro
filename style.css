@@ -144,11 +144,35 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 #puzzle-name { font-weight: 700; font-size: 17px; }
 .timer { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 16px; }
 .layout { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 8px 16px 20px; max-width: 1100px; width: 100%; margin: 0 auto; }
-.board-wrap { position: relative; width: 100%; display: flex; justify-content: center; }
+.board-area { position: relative; width: 100%; display: flex; justify-content: center; }
+.board-wrap { position: relative; overflow: auto; touch-action: pan-x pan-y; overscroll-behavior: contain; border-radius: 4px; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.board-wrap .board { width: 100%; min-width: 0; }
+.zoom { position: absolute; right: 6px; bottom: 6px; z-index: 2; display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: color-mix(in srgb, var(--card) 88%, transparent); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.zoom button { width: 40px; height: 40px; border: none; border-radius: 9px; background: transparent; display: flex; align-items: center; justify-content: center; }
+.zoom button:hover { background: var(--soft); }
+.zoom.small button { width: 34px; height: 34px; }
+.title { border: none; background: transparent; padding: 4px 10px; border-radius: 10px; }
+.title:hover { background: var(--soft); }
+#game-label:not(:empty)::before { content: " · "; }
+#game-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+.search, .filters select, .dialog input, .dialog .field textarea { width: 100%; height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); color: var(--ink); font: inherit; font-size: 16px; }
+.filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.list { display: flex; flex-direction: column; gap: 8px; }
+.list-item { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px; background: var(--card); border: 1px solid var(--card-border); text-align: left; width: 100%; }
+.list-item .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.list-item b { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-item small { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-item .side-val { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); }
+.list-empty { padding: 24px; text-align: center; color: var(--muted); }
+.secondary-btn { background: var(--soft); color: var(--ink); }
+.dialog .field { display: flex; flex-direction: column; gap: 6px; text-align: left; margin-top: 10px; font-size: 14px; font-weight: 600; }
+.dialog .field textarea { height: 80px; padding: 10px 14px; resize: vertical; }
+.dialog .board.mini { margin: 10px auto 0; width: min(300px, 100%); }
+.dialog .choice { display: flex; align-items: center; gap: 10px; text-align: left; margin-top: 8px; font-size: 15px; }
+.dialog .choice input { width: 20px; height: 20px; }
 .board {
   --n: 8;
-  width: min(100%, 560px, calc(100dvh - 400px));
-  min-width: 260px;
+  width: min(100%, 560px);
   aspect-ratio: 1 / 1;
   display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); grid-template-rows: repeat(var(--n), minmax(0, 1fr));
   gap: 1px; padding: 1px; background: var(--line); border-radius: 4px;
@@ -211,8 +235,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 /* laptop layout: grid left, controls right */
 @media (min-width: 900px) and (min-height: 560px) {
   .layout { flex-direction: row; justify-content: center; align-items: center; gap: 48px; padding-top: 16px; }
-  .board-wrap { width: auto; }
-  .board { width: min(640px, calc(100vh - 130px)); }
+  .board-area { width: auto; }
   .board.mini { width: 180px; }
   .side { width: 400px; }
   .pad { grid-template-columns: repeat(3, minmax(0, 1fr)); }
