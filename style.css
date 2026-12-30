@@ -140,17 +140,20 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 
 /* game */
 .topbar { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px 4px; max-width: 1100px; width: 100%; margin: 0 auto; }
-.title { text-align: center; }
+.title { text-align: center; flex: 1; min-width: 0; }
+#puzzle-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #puzzle-name { font-weight: 700; font-size: 17px; }
 .timer { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 16px; }
 .layout { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 8px 16px 20px; max-width: 1100px; width: 100%; margin: 0 auto; }
 .board-area { position: relative; width: 100%; display: flex; justify-content: center; }
 .board-wrap { position: relative; overflow: auto; touch-action: pan-x pan-y; overscroll-behavior: contain; border-radius: 4px; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
 .board-wrap .board { width: 100%; min-width: 0; }
-.zoom { position: absolute; right: 6px; bottom: 6px; z-index: 2; display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: color-mix(in srgb, var(--card) 88%, transparent); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
-.zoom button { width: 40px; height: 40px; border: none; border-radius: 9px; background: transparent; display: flex; align-items: center; justify-content: center; }
+.top-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.zoom { display: flex; gap: 0; }
+.zoom button { width: 40px; height: 44px; border: none; border-radius: 10px; background: transparent; display: flex; align-items: center; justify-content: center; }
 .zoom button:hover { background: var(--soft); }
-.zoom.small button { width: 34px; height: 34px; }
+.zoom button:disabled { opacity: .35; }
+.zoom.small button { width: 36px; }
 .title { border: none; background: transparent; padding: 4px 10px; border-radius: 10px; }
 .title:hover { background: var(--soft); }
 #game-label:not(:empty)::before { content: " · "; }
@@ -206,6 +209,12 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .helper b { color: var(--accent); }
 :root[data-theme="dark"] .helper b { color: #9DB5FF; }
 .helper .muted { color: var(--muted); }
+.helper { position: relative; }
+.helper-line { padding-right: 96px; }
+.helper-line + .helper-line { padding-right: 0; }
+.sums-btn { position: absolute; top: 8px; right: 8px; border: 1px solid var(--card-border); background: var(--card); color: var(--ink); border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 13px; font-weight: 600; }
+.sums-btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.helper .hidden-sums { color: var(--muted); font-style: italic; }
 .tools { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
 .tool { height: 56px; border: none; border-radius: var(--radius); background: var(--soft); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 11px; font-weight: 600; padding: 0; }
 .tool svg { width: 20px; height: 20px; }
@@ -249,3 +258,15 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   .keys-hint { display: block; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.info-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 6px 0; font-size: 15px; font-weight: 500; }
+.info-row span { display: flex; flex-direction: column; }
+.info-row small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.dlg-list { margin: 4px auto 8px; padding-left: 20px; text-align: left; max-width: 34ch; }
+.dlg-list li { margin: 2px 0; }
+@media (max-width: 440px) {
+  .topbar { padding-left: 8px; padding-right: 8px; }
+  .topbar .title { padding: 4px 4px; }
+  #puzzle-name { font-size: 15px; }
+  .zoom button, .zoom.small button { width: 36px; }
+  #btn-pause { width: 40px; }
+}

@@ -83,17 +83,19 @@
       <div id="puzzle-name">Medium · 8×8</div>
       <div class="timer"><span id="timer">00:00</span><span id="game-label"></span></div>
     </button>
-    <button class="icon-btn" id="btn-pause" aria-label="Pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg></button>
+    <div class="top-actions">
+      <div class="zoom" role="group" aria-label="Zoom">
+      <button id="btn-zoom-out" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+      <button id="btn-zoom-fit" aria-label="Fit grid to screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      <button id="btn-zoom-in" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      </div>
+      <button class="icon-btn" id="btn-pause" aria-label="Pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg></button>
+    </div>
   </header>
   <main class="layout">
     <section class="board-area">
       <div class="board-wrap" id="board-wrap">
         <div id="board" class="board" role="grid" aria-label="Kakuro grid"></div>
-      </div>
-      <div class="zoom" role="group" aria-label="Zoom">
-        <button id="btn-zoom-out" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
-        <button id="btn-zoom-fit" aria-label="Fit grid to screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
-        <button id="btn-zoom-in" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       </div>
       <div class="paused-cover" id="paused-cover" hidden><button class="big-btn primary" id="btn-resume">Resume</button></div>
     </section>
@@ -113,7 +115,7 @@
         <button data-n="7">7</button><button data-n="8">8</button><button data-n="9">9</button>
         <button data-n="0" class="erase" aria-label="Clear cell"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20H9L4 15l10-10 7 7-8 8"/></svg></button>
       </div>
-      <p class="keys-hint">Type 1–9 to fill · arrow keys move · Tab jumps to the next empty cell · N toggles notes · + and − zoom · Space pauses</p>
+      <p class="keys-hint">Type 1–9 to fill · arrow keys move · Tab jumps to the next empty cell · N toggles notes · S shows sums · + and − zoom · Space pauses</p>
     </section>
   </main>
 </section>
@@ -134,7 +136,7 @@
     <div class="card">
       <div class="row-col"><span>Mistake checking</span><div class="seg" data-setting="mistakes"><button data-v="off">Off</button><button data-v="check">On Check</button><button data-v="instant">Instant</button></div></div>
       <label class="switch-row"><span>Show timer</span><input type="checkbox" data-setting="showTimer"><i></i></label>
-      <label class="switch-row"><span>Combination helper<small>Lists the digit sets for the selected cell's clues</small></span><input type="checkbox" data-setting="helper"><i></i></label>
+      <label class="switch-row"><span>Clue panel<small>Shows the selected cell's clues, with a Show sums button for the possible digit sets</small></span><input type="checkbox" data-setting="helper"><i></i></label>
       <label class="switch-row"><span>Highlight runs of selected cell</span><input type="checkbox" data-setting="highlightRuns"><i></i></label>
       <label class="switch-row"><span>Show what's left in each run<small>In the helper, e.g. "8 left in 2 cells"</small></span><input type="checkbox" data-setting="showRemaining"><i></i></label>
       <label class="switch-row"><span>Auto-clear notes when a digit is placed</span><input type="checkbox" data-setting="autoClearNotes"><i></i></label>
@@ -155,7 +157,12 @@
       <input type="file" id="restore-file" accept=".json,application/json" hidden>
       <button class="link-row danger" id="btn-reset">Reset statistics</button>
     </div>
-    <p class="note">Kakuro v<span id="version"></span> · works offline once installed</p>
+    <h2 class="label">UPDATES</h2>
+    <div class="card">
+      <div class="info-row"><span>Installed version<small id="update-status">The app always runs from the copy on this device. It only changes when you install an update here.</small></span><b id="version-now"></b></div>
+      <button class="link-row" id="btn-check-update">Check for updates</button>
+    </div>
+    <p class="note">Kakuro v<span id="version"></span> · works offline once installed · <a href="privacy.html">Privacy</a></p>
   </div>
 </section>
 

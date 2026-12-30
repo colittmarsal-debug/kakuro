@@ -3,7 +3,7 @@
   'use strict';
   const E = window.KakuroEngine;
   const H = window.KakuroHistory;
-  const VERSION = '0.2.0';
+  const VERSION = '0.3.0';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
 
@@ -14,8 +14,9 @@
   function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { toast('Could not save: storage is full'); } }
 
   const DEFAULT_SETTINGS = { theme: 'system', accent: '#1D4ED8', largeNumbers: false, mistakes: 'check', showTimer: true, helper: true,
-    highlightRuns: true, showRemaining: true, autoClearNotes: true, vibration: true, leftHanded: false };
+    highlightRuns: true, showRemaining: true, showSums: false, autoClearNotes: true, vibration: true, leftHanded: false };
   let settings = Object.assign({}, DEFAULT_SETTINGS, load(KEY.settings, {}));
+  if (!settings.v03) { settings.v03 = true; settings.helper = true; settings.showSums = false; save(KEY.settings, settings); }
   // stats.records: { [puzzleId]: {d, n, t (seconds), at (ISO), daily?, h} } = best result per puzzle
   let stats = Object.assign({ records: {}, started: 0 }, load(KEY.stats, {}));
   let syncMeta = Object.assign({ lastShareAt: 0 }, load(KEY.sync, {}));
@@ -245,15 +246,22 @@
     h.hidden = !settings.helper;
     if (!settings.helper || sel < 0 || !game) return;
     h.replaceChildren();
+    const btn = el('button', { cls: 'sums-btn', text: settings.showSums ? 'Hide sums' : 'Show sums', 'aria-pressed': String(!!settings.showSums),
+      title: 'Show or hide the possible sums (S)', onclick: toggleSums });
+    h.appendChild(btn);
     for (const dir of [0, 1]) {
       const run = runOf(sel, dir);
       let used = 0, s = 0; const placed = [];
       for (const i of run.cells) if (game.vals[i] && i !== sel) { used |= 1 << game.vals[i]; s += game.vals[i]; placed.push(game.vals[i]); }
       const emptyCount = run.cells.filter(i => !game.vals[i] || i === sel).length;
       const left = run.sum - s;
-      const combos = E.combosFor(emptyCount, left, used);
-      const line = el('div');
+      const line = el('div', { cls: 'helper-line' });
       line.appendChild(el('b', { text: (dir ? 'Down ' : 'Across ') + run.sum + ' in ' + run.cells.length + (placed.length ? ' · ' + placed.sort((a, c) => a - c).join(', ') + ' placed' : '') }));
+      if (!settings.showSums) {
+        if (settings.showRemaining && placed.length) line.appendChild(el('div', { text: left + ' left in ' + plural(emptyCount, 'cell') }));
+        h.appendChild(line); continue;
+      }
+      const combos = E.combosFor(emptyCount, left, used);
       let txt;
       if (!combos.length) txt = placed.length ? 'No combination fits — check this run' : 'No combination fits';
       else {
@@ -264,6 +272,7 @@
       h.appendChild(line);
     }
   }
+  function toggleSums() { settings.showSums = !settings.showSums; save(KEY.settings, settings); renderHelper(); }
 
   // ---------------- zoom ----------------
   let zoom = 1;
@@ -473,6 +482,7 @@
     else if (k === 'n' || k === 'N') { notesMode = !notesMode; renderGame(); }
     else if (k === 'c' || k === 'C') { if (settings.mistakes !== 'off') check(); }
     else if (k === 'h' || k === 'H') hint();
+    else if (k === 's' || k === 'S') { if (settings.helper) toggleSums(); }
     else if (k === 'r' || k === 'R') restart();
     else if (k === '+' || k === '=') setZoom(zoom * 1.25);
     else if (k === '-' || k === '_') setZoom(zoom / 1.25);
@@ -633,7 +643,7 @@
       const b = el('button', { 'aria-label': name + ' accent', 'aria-pressed': String(settings.accent.toLowerCase() === col.toLowerCase()), onclick: () => { settings.accent = col; saveSettings(); renderSettings(); } });
       b.style.background = col; sw.appendChild(b);
     }
-    $('#version').textContent = VERSION;
+    $('#version').textContent = VERSION; $('#version-now').textContent = VERSION;
   }
   function saveSettings() { save(KEY.settings, settings); applySettings(); if (game && model) renderGame(); }
   for (const seg of $$('.seg[data-setting]')) seg.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; settings[seg.dataset.setting] = b.dataset.v; saveSettings(); renderSettings(); });
@@ -812,6 +822,45 @@
       { label: 'Restore', cls: 'primary', run: async () => { const r = await merge(data); if (data.settings) { settings = Object.assign({}, DEFAULT_SETTINGS, data.settings); saveSettings(); } toast(mergeSummary(r)); show('menu'); } },
       { label: 'Cancel' }]);
   });
+
+  // ---------------- updates (only when the player asks) ----------------
+  function cmpVer(a, b) {
+    const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+    for (let i = 0; i < 3; i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; }
+    return 0;
+  }
+  async function checkUpdate() {
+    if (location.protocol === 'file:') { toast('Updates work in the app installed from the website'); return; }
+    const btn = $('#btn-check-update'); btn.disabled = true; btn.textContent = 'Checking…';
+    let info = null;
+    try {
+      const r = await fetch('version.json?check=' + Date.now(), { cache: 'no-store' });
+      if (r.ok) info = await r.json();
+    } catch (e) { }
+    btn.disabled = false; btn.textContent = 'Check for updates';
+    if (!info || !info.version) { toast("Couldn't reach the website. Check your internet connection."); return; }
+    const when = new Date().toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    $('#update-status').textContent = 'Last checked ' + when + '.';
+    if (cmpVer(info.version, VERSION) <= 0) { dialog("You're up to date", [p('Version ' + VERSION + ' is the newest.')], [{ label: 'OK' }]); return; }
+    const notes = el('ul', { cls: 'dlg-list' }, (info.notes || []).map(n => el('li', { text: n })));
+    dialog('Version ' + info.version + ' is available', [p('You have version ' + VERSION + '. What\'s new:'), notes,
+      p('Your games, history, statistics and settings are kept.')],
+      [{ label: 'Update now', cls: 'primary', run: installUpdate }, { label: 'Not now' }]);
+  }
+  async function installUpdate() {
+    const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    const sw = reg && reg.active;
+    if (!sw) { location.reload(); return; }
+    toast('Downloading the update…');
+    const res = await new Promise(resolve => {
+      const ch = new MessageChannel(); ch.port1.onmessage = e => resolve(e.data);
+      sw.postMessage({ type: 'update' }, [ch.port2]);
+      setTimeout(() => resolve({ ok: false }), 90000);
+    });
+    if (res && res.ok) { if (game) persist(); toast('Updated. Restarting…'); setTimeout(() => location.reload(), 700); }
+    else toast("The update didn't finish. Nothing was changed.");
+  }
+  $('#btn-check-update').addEventListener('click', checkUpdate);
 
   // ---------------- install (PWA) ----------------
   let installEvt = null;

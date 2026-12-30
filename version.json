@@ -1,0 +1,11 @@
+{
+  "version": "0.3.0",
+  "date": "2026-12-29",
+  "notes": [
+    "Zoom buttons moved to the top bar, next to pause, so they no longer cover squares",
+    "Possible sums are hidden until you tap Show sums (or press S)",
+    "Updates are now optional: check for them in Settings"
+  ],
+  "files": ["./", "index.html", "style.css", "engine.js", "packs.js", "store.js", "app.js", "manifest.webmanifest",
+    "privacy.html", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png"]
+}
